@@ -6,18 +6,45 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import mapping
 from shapely.wkb import loads
+import json
+from shapely import wkt
 
 logger = getLogger(__name__)
 
 
-def decode_geometry(int_list):
-    """Convert the integer list to bytes."""
-    geom_bytes = bytes(int_list)
+def decode_geometry(raw_geom):
+    """Decode WKB bytes, int list, WKT, or GeoJSON into a GeoJSON geometry dict."""
+    if raw_geom is None:
+        raise ValueError("Geometry is None")
 
-    # Use Shapely to decode the WKB format
-    geometry_object = loads(geom_bytes)
+    if isinstance(raw_geom, dict):
+        return raw_geom
 
-    # Convert to GeoJSON format
+    if isinstance(raw_geom, str):
+        stripped = raw_geom.strip()
+        if stripped.startswith("{"):
+            return json.loads(stripped)
+        return mapping(wkt.loads(stripped))
+
+    if isinstance(raw_geom, (memoryview, np.ndarray)):
+        geom_bytes = raw_geom.tobytes()
+    elif isinstance(raw_geom, (bytes, bytearray, list, tuple)):
+        geom_bytes = bytes(raw_geom)
+    else:
+        raise TypeError(f"Unsupported geometry type: {type(raw_geom)}")
+
+    if not geom_bytes:
+        raise ValueError("Geometry byte buffer is empty")
+
+    try:
+        geometry_object = loads(geom_bytes)
+    except Exception:
+        # Recover standard WKB payload if prefixed by DuckDB's 8-byte GEOMETRY header
+        if len(geom_bytes) > 8 and geom_bytes[0] not in (0, 1):
+            geometry_object = loads(geom_bytes[8:])
+        else:
+            raise
+
     return mapping(geometry_object)
 
 
@@ -31,19 +58,17 @@ def convert_type(value):
     - Projection-related fields (proj:bbox, proj:shape, proj:transform)
     """
     try:
-        # Handle None/NA values first
+        # Handle None/empty values first
         if value is None or (hasattr(value, "size") and value.size == 0):
             return None
 
-        # Handle pandas NA/NaT
-        if (
-            hasattr(value, "isna") and value.isna().any()
-            if hasattr(value, "any")
-            else False
-        ):
+        # Handle scalar NaN / pandas NA / NaT safely without calling .isna() on containers
+        if isinstance(value, (float, np.floating)) and np.isnan(value):
+            return None
+        if value is pd.NA or value is pd.NaT:
             return None
 
-        # Handle NumPy arrays and scalars first
+        # Handle NumPy arrays
         if isinstance(value, np.ndarray):
             # For numeric arrays, convert directly to list
             if value.dtype.kind in "iufc":  # integer, unsigned, float, complex
@@ -65,7 +90,7 @@ def convert_type(value):
                 return bool(value.item())
             elif np.issubdtype(value.dtype, np.datetime64):
                 return pd.to_datetime(value).isoformat()
-            elif np.issubdtype(value.dtype, np.complex):
+            elif np.issubdtype(value.dtype, np.complexfloating):
                 return str(value.item())
             return value.item()
 
@@ -96,19 +121,17 @@ def convert_type(value):
 
         # For any other type, try direct conversion or return as is
         try:
-            # Try to convert to native Python type
             if hasattr(value, "item"):
                 return value.item()
             return value
         except Exception:
-            # If conversion fails, return string representation
             return str(value)
 
     except Exception as e:
         logger.debug(
             f"Type conversion warning for value of type {type(value)}: {str(e)}"
         )
-        return None  # Return None for any conversion failures
+        return None
 
 
 def create_stac_item(df, item_id, collection_id):
@@ -256,9 +279,12 @@ def create_stac_item(df, item_id, collection_id):
                             # NumPy array or similar - check if it has elements
                             if value.size > 0:
                                 item["properties"][column] = convert_type(value)
-                        elif not pd.isna(value):
-                            # Scalar value - use pd.notna
-                            item["properties"][column] = convert_type(value)
+                            elif (
+                                not (isinstance(value, (float, np.floating)) and np.isnan(value))
+                                and value is not pd.NA
+                                and value is not pd.NaT
+                            ):
+                                item["properties"][column] = convert_type(value)
                 except Exception as e:
                     print(f"Warning: Could not process property '{column}': {str(e)}")
                     continue
@@ -269,9 +295,15 @@ def create_stac_item(df, item_id, collection_id):
         # Log the full error for debugging
         logger.error(f"Error creating STAC item {item_id}: {str(e)}")
         if "row" in locals():
-            logger.error(
-                f"Row data types: {dict(row.dtypes) if hasattr(row, 'dtypes') else 'No dtypes available'}"
-            )
+            try:
+                col_types = (
+                    {col: type(row[col]).__name__ for col in row.index}
+                    if hasattr(row, "index")
+                    else {k: type(v).__name__ for k, v in row.items()}
+                )
+                logger.error(f"Row value types: {col_types}")
+            except Exception as log_err:
+                logger.error(f"Error in logging row data: {str(log_err)}")
             logger.error(
                 f"Row columns: {list(row.index) if hasattr(row, 'index') else list(row.keys())}"
             )

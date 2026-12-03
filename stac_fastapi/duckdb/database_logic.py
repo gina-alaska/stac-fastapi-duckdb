@@ -166,10 +166,12 @@ class DatabaseLogic:
             with self.settings.create_connection() as conn:
                 # Use the same query pattern as in execute_search for consistency
                 query = """
-                    SELECT * FROM (
+                    SELECT * EXCLUDE (geometry),
+                        ST_AsWKB(geometry) AS geometry
+                    FROM (
                         SELECT *, ? AS collection
                         FROM read_parquet(?)
-                   )
+                    )
                     WHERE id = ?
                     LIMIT 1
                 """
@@ -851,7 +853,7 @@ class DatabaseLogic:
             subqueries.append(sq)
 
         union_sql = " UNION ALL ".join(subqueries)
-        base_sql = f"SELECT * FROM ({union_sql})"
+        base_sql = f"SELECT * EXCLUDE (geometry), ST_AsWKB(geometry) AS geometry FROM ({union_sql})"
 
         # Sorting: expect 'sort' already normalized by populate_sort
         logger.debug(f"Received sort specs (already normalized): {sort}")
@@ -981,12 +983,11 @@ class DatabaseLogic:
                     f"Failed to create STAC item for {item_id} (row {idx}): {str(e)}"
                 )
                 try:
-                    # Safely log row data types
-                    if hasattr(row, "dtypes"):
-                        dtypes_info = {col: str(row.dtypes[col]) for col in row.index}
-                        logger.error(f"Row data types: {dtypes_info}")
-                    else:
-                        logger.error("No dtypes available")
+                    # Safely log row data types from the parent DataFrame, not the Series
+                    dtypes_info = {
+                        col: str(actual_results.dtypes[col]) for col in row.index
+                    }
+                    logger.error(f"Row data types: {dtypes_info}")
 
                     # Log sample data safely
                     sample_data = {}
