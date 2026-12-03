@@ -1,4 +1,5 @@
 """Database utility functions."""
+
 from datetime import date, datetime
 from logging import getLogger
 
@@ -176,6 +177,10 @@ def create_stac_item(df, item_id, collection_id):
                 bbox_raw = row["bbox"]
                 if bbox_raw is not None:
                     bbox = convert_type(bbox_raw)
+                    if isinstance(bbox, dict) and all(
+                        key in bbox for key in ("xmin", "ymin", "xmax", "ymax")
+                    ):
+                        bbox = [bbox["xmin"], bbox["ymin"], bbox["xmax"], bbox["ymax"]]
                     # Only validate if we got a value
                     if bbox is not None and not (
                         isinstance(bbox, (list, tuple)) and len(bbox) in [4, 6]
@@ -280,7 +285,10 @@ def create_stac_item(df, item_id, collection_id):
                             if value.size > 0:
                                 item["properties"][column] = convert_type(value)
                             elif (
-                                not (isinstance(value, (float, np.floating)) and np.isnan(value))
+                                not (
+                                    isinstance(value, (float, np.floating))
+                                    and np.isnan(value)
+                                )
                                 and value is not pd.NA
                                 and value is not pd.NaT
                             ):

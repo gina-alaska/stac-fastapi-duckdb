@@ -1,4 +1,5 @@
 """DuckDB runtime configuration and data source mapping."""
+
 import json
 import logging
 import os
